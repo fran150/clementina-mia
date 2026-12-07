@@ -235,6 +235,10 @@ sd_wait:
 After `sd_wait`, read `SD_LAST_ERROR` from the control block. Zero means the
 last SD/FS command succeeded.
 
+Wait for the bit to clear before writing the next command's arguments, too. A
+command sent while another is running is dropped, and both then report
+`ERROR_SD_BUSY`.
+
 ```asm
 sd_last_error:
     lda #IIDX_SD_CONTROL

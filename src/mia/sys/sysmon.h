@@ -24,6 +24,12 @@ typedef enum {
 // cycle counter and fills both stacks with a pattern for the high-water marks.
 void sysmon_init(void);
 
+// Fills a stack with the pattern sysmon_stack_peak looks for (sysmon_init
+// does both cores'), and the bytes between its top and its deepest written
+// word: how deep it has gone since it was filled.
+void sysmon_stack_paint(uint32_t *bottom, uint32_t *top);
+uint32_t sysmon_stack_peak(const uint32_t *bottom, const uint32_t *top);
+
 // Call right before the main loop: boot (the 2 s pause, the Wi-Fi connect,
 // mia_init) is not a loop pass, so it is not charged to the first slot.
 void sysmon_loop_start(void);

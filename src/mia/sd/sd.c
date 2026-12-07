@@ -13,6 +13,7 @@
 #include "irq/irq.h"
 #include "mem/indexes.h"
 #include "mem/mem.h"
+#include "sys/sysmon.h"
 #include "video/video_dirty.h"
 
 #ifndef MIA_SD_SPI_SLOW_BAUD
@@ -134,6 +135,8 @@ typedef struct {
 
 static volatile uint8_t sd_pending_request;
 static volatile bool sd_request_pending;
+// A 6502 command was dropped while this one was pending or running.
+static volatile bool sd_dropped;
 
 static bool sd_spi_ready;
 static bool sd_initialized;
@@ -648,12 +651,25 @@ static void sd_clear_buffers(void) {
 }
 
 void mia_sd_init(void) {
+    // Filled once, so status sys reports the deepest the stack has gone since boot.
+    sysmon_stack_paint((uint32_t *)sd_wait_service_stack,
+                       (uint32_t *)((char *)sd_wait_service_stack + sizeof(sd_wait_service_stack)));
     mia_sd_reset_runtime_state();
+}
+
+uint32_t mia_sd_wait_stack_size(void) {
+    return sizeof(sd_wait_service_stack);
+}
+
+uint32_t mia_sd_wait_stack_peak(void) {
+    return sysmon_stack_peak((const uint32_t *)sd_wait_service_stack,
+                             (const uint32_t *)((const char *)sd_wait_service_stack + sizeof(sd_wait_service_stack)));
 }
 
 void mia_sd_reset_runtime_state(void) {
     sd_request_pending = false;
     sd_pending_request = sd_request_none;
+    sd_dropped = false;
     if (sd_job.type != sd_job_none) {
         f_close(&sd_job.file);
     }
@@ -691,7 +707,7 @@ void mia_sd_reset_runtime_state(void) {
     sd_publish_state();
 }
 
-bool mia_sd_request(uint8_t command) {
+static bool sd_request(uint8_t command, bool from_6502) {
     switch (command) {
         case MIA_CMD_SD_INIT:
         case MIA_CMD_SD_READ_SECTOR:
@@ -724,14 +740,29 @@ bool mia_sd_request(uint8_t command) {
     if (sd_request_pending || (mia_status_get() & MIA_STAT_SD_BUSY)) {
         error_push(ERROR_SD_BUSY);
         mia_irq_set_flag(IRQ_SD_ERROR);
+        // The program that sent it waits for BUSY to clear and reads
+        // LAST_ERROR, which the running command writes: sd_finish makes that
+        // ERROR_SD_BUSY. The console's own commands only print the refusal.
+        if (from_6502) {
+            sd_dropped = true;
+        }
         return false;
     }
 
+    sd_dropped = false;
     sd_pending_request = command;
     __dmb();
     sd_request_pending = true;
     sd_set_busy(true);
     return true;
+}
+
+bool mia_sd_request(uint8_t command) {
+    return sd_request(command, true);
+}
+
+bool mia_sd_console_request(uint8_t command) {
+    return sd_request(command, false);
 }
 
 static void sd_set_last_error(uint8_t error, FRESULT fatfs_result) {
@@ -751,15 +782,22 @@ static void sd_set_busy(bool busy) {
 }
 
 static void sd_finish(bool ok, uint8_t error, FRESULT fatfs_result, bool fs_event) {
-    // The result goes out before BUSY clears: the 6502 reads LAST_ERROR as
-    // soon as it sees BUSY clear.
-    if (ok) {
-        sd_set_last_error(0, fatfs_result);
-    } else {
-        sd_set_last_error(error, fatfs_result);
+    if (!ok) {
         error_push(error);
     }
+    // The result goes out before BUSY clears: the 6502 reads LAST_ERROR as
+    // soon as it sees BUSY clear. If a 6502 command was dropped meanwhile, a
+    // success becomes ERROR_SD_BUSY (queued when it was dropped). Commands
+    // arrive in an interrupt on this core; held off here, none can be dropped
+    // between the check and BUSY clearing.
+    uint32_t irq = save_and_disable_interrupts();
+    if (ok && sd_dropped) {
+        ok = false;
+        error = ERROR_SD_BUSY;
+    }
+    sd_set_last_error(ok ? 0 : error, fatfs_result);
     sd_set_busy(false);
+    restore_interrupts(irq);
     mia_irq_set_flag(ok ? IRQ_SD_DONE : IRQ_SD_ERROR);
 
     if (fs_event) {

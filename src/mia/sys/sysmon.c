@@ -15,6 +15,7 @@
 
 #include "hardware/pio_mapping.h"
 #include "net/wifi.h"
+#include "sd/sd.h"
 #include "sys/mia.h"
 
 // Linker symbols (pico-sdk memmap): the end of the program image in flash,
@@ -72,14 +73,13 @@ static inline uint32_t us_now(void) {
     return timer_hw->timerawl;
 }
 
-static void paint(uint32_t *from, uint32_t *to) {
-    for (uint32_t *p = from; p < to; p++) {
+void sysmon_stack_paint(uint32_t *bottom, uint32_t *top) {
+    for (uint32_t *p = bottom; p < top; p++) {
         *p = STACK_PAINT;
     }
 }
 
-// Bytes between the top of the stack and its deepest written word.
-static uint32_t stack_peak(const uint32_t *bottom, const uint32_t *top) {
+uint32_t sysmon_stack_peak(const uint32_t *bottom, const uint32_t *top) {
     const uint32_t *p = bottom;
     while (p < top && *p == STACK_PAINT) {
         p++;
@@ -95,9 +95,9 @@ void sysmon_init(void) {
     // Core 0 is running on its stack: paint only below the current frame.
     uint32_t marker;
     uint32_t *below_frame = (uint32_t *)((uintptr_t)&marker & ~3u) - 16;
-    paint(&__StackBottom, below_frame);
+    sysmon_stack_paint(&__StackBottom, below_frame);
     // Core 1 has not started yet.
-    paint(&__StackOneBottom, &__StackOneTop);
+    sysmon_stack_paint(&__StackOneBottom, &__StackOneTop);
 
     cycles_per_us = clock_get_hz(clk_sys) / 1000000u;
     lap_cycles_start = cycles_now();
@@ -279,11 +279,15 @@ void sysmon_print(void) {
 
     uint32_t c0_size = (uint32_t)((char *)&__StackTop - (char *)&__StackBottom);
     uint32_t c1_size = (uint32_t)((char *)&__StackOneTop - (char *)&__StackOneBottom);
-    uint32_t c0_peak = stack_peak(&__StackBottom, &__StackTop);
-    uint32_t c1_peak = stack_peak(&__StackOneBottom, &__StackOneTop);
-    printf("  stacks:   core 0 %lu of %lu bytes%s, core 1 %lu of %lu bytes%s (deepest since boot)\n",
+    uint32_t c0_peak = sysmon_stack_peak(&__StackBottom, &__StackTop);
+    uint32_t c1_peak = sysmon_stack_peak(&__StackOneBottom, &__StackOneTop);
+    uint32_t sd_size = mia_sd_wait_stack_size();
+    uint32_t sd_peak = mia_sd_wait_stack_peak();
+    printf("  stacks:   core 0 %lu of %lu bytes%s, core 1 %lu of %lu bytes%s,\n",
            (unsigned long)c0_peak, (unsigned long)c0_size, c0_peak >= c0_size ? " FULL" : "",
            (unsigned long)c1_peak, (unsigned long)c1_size, c1_peak >= c1_size ? " FULL" : "");
+    printf("            SD wait %lu of %lu bytes%s (deepest since boot)\n",
+           (unsigned long)sd_peak, (unsigned long)sd_size, sd_peak >= sd_size ? " FULL" : "");
 
     // Core 0.
     printf("Core 0 main loop (share of the last %lu ms, slowest since clear):\n",

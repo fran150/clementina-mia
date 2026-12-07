@@ -16,13 +16,20 @@
 #define MIA_AUDIO_VOICE_SIZE 16u
 
 #define MIA_AUDIO_STATE_OFFSET 0x12000u
-#define MIA_AUDIO_STATE_SIZE 0x50u
+#define MIA_AUDIO_STATE_SIZE 0x60u
 #define MIA_AUDIO_HEADER_OFFSET MIA_AUDIO_STATE_OFFSET
 #define MIA_AUDIO_HEADER_SIZE 0x10u
 #define MIA_AUDIO_VOICES_OFFSET (MIA_AUDIO_STATE_OFFSET + MIA_AUDIO_HEADER_SIZE)
 #define MIA_AUDIO_VOICE_OFFSET(voice) (MIA_AUDIO_VOICES_OFFSET + (voice) * MIA_AUDIO_VOICE_SIZE)
+#define MIA_AUDIO_FILTER_OFFSET (MIA_AUDIO_VOICES_OFFSET + MIA_AUDIO_VOICE_COUNT * MIA_AUDIO_VOICE_SIZE)
+#define MIA_AUDIO_FILTER_SIZE 0x10u
 
-#define MIA_AUDIO_VERSION 2u
+_Static_assert(MIA_AUDIO_FILTER_OFFSET + MIA_AUDIO_FILTER_SIZE == MIA_AUDIO_STATE_OFFSET + MIA_AUDIO_STATE_SIZE,
+               "the filter block ends the audio block");
+
+/* Version 3 added the filter block, MOD_SOURCE and the SYNC and RING control
+ * bits, and made WAVEFORM a set of waveform bits. */
+#define MIA_AUDIO_VERSION 3u
 
 #define MIA_AUDIO_HEADER_VERSION 0x00u
 #define MIA_AUDIO_HEADER_VOLUME 0x01u
@@ -45,15 +52,44 @@
 #define MIA_AUDIO_VOICE_PAN 0x06u
 #define MIA_AUDIO_VOICE_CONTROL 0x07u
 #define MIA_AUDIO_VOICE_VOLUME 0x08u
+/* MOD_SOURCE: the voice (bits 0-1) whose oscillator drives this voice's SYNC
+ * and RING. Reset makes it the previous voice: 0 <- 3, 1 <- 0, 2 <- 1, 3 <- 2. */
+#define MIA_AUDIO_VOICE_MOD_SOURCE 0x0Cu
 
-#define MIA_AUDIO_WAVE_SINE 0x00u
-#define MIA_AUDIO_WAVE_PULSE 0x01u
-#define MIA_AUDIO_WAVE_SAW 0x02u
-#define MIA_AUDIO_WAVE_TRIANGLE 0x03u
-#define MIA_AUDIO_WAVE_NOISE 0x04u
+/* WAVEFORM: one bit per waveform. Bits 4-7 sit where the SID's control
+ * register has its waveforms, and each is the SID's: pulse is high while the
+ * phase is at or past PULSE_WIDTH, and noise comes from a 23-bit LFSR clocked
+ * 16 times a cycle. Set together, waveforms combine as the AND of their
+ * outputs. 0 plays silence, and so does any value with a reserved bit (0-2)
+ * set. */
+#define MIA_AUDIO_WAVE_SINE 0x08u
+#define MIA_AUDIO_WAVE_TRIANGLE 0x10u
+#define MIA_AUDIO_WAVE_SAW 0x20u
+#define MIA_AUDIO_WAVE_PULSE 0x40u
+#define MIA_AUDIO_WAVE_NOISE 0x80u
+#define MIA_AUDIO_WAVEFORM_RESERVED 0x07u
 
 #define MIA_AUDIO_CONTROL_GATE (1u << 0)
 #define MIA_AUDIO_CONTROL_RESET_PHASE (1u << 1)
+/* Hard sync: the phase restarts each time MOD_SOURCE's phase reaches its half
+ * (its top bit rises). Ring: a triangle is inverted while MOD_SOURCE's phase is
+ * in its upper half. Both as the SID's. */
+#define MIA_AUDIO_CONTROL_SYNC (1u << 2)
+#define MIA_AUDIO_CONTROL_RING (1u << 3)
+
+/* The filter block: one state-variable filter (12 dB/octave) for the voices
+ * ROUTE sends to it, in stereo after panning, like the SID's. CUTOFF is in Hz
+ * (up to MIA_AUDIO_FILTER_CUTOFF_MAX), RESONANCE 0 (Q 0.71) to 255 (Q 4), MODE
+ * sums the selected outputs; a routed voice is silent while MODE is 0. */
+#define MIA_AUDIO_FILTER_CUTOFF_L 0x00u
+#define MIA_AUDIO_FILTER_CUTOFF_H 0x01u
+#define MIA_AUDIO_FILTER_RESONANCE 0x02u
+#define MIA_AUDIO_FILTER_MODE 0x03u
+#define MIA_AUDIO_FILTER_ROUTE 0x04u
+#define MIA_AUDIO_FILTER_MODE_LOW_PASS (1u << 0)
+#define MIA_AUDIO_FILTER_MODE_BAND_PASS (1u << 1)
+#define MIA_AUDIO_FILTER_MODE_HIGH_PASS (1u << 2)
+#define MIA_AUDIO_FILTER_CUTOFF_MAX 20000u
 
 /* Master volume is a 4-bit level in the header VOLUME byte (0 silent, 15 full),
  * mirroring the SID $D418 master level. Per-voice VOLUME is a linear 8-bit trim
@@ -62,10 +98,10 @@
 #define MIA_AUDIO_MASTER_VOLUME_DEFAULT 0x0Fu
 #define MIA_AUDIO_VOICE_VOLUME_DEFAULT 0xFFu
 
-/* Index IDs $E6-$EF. $E0-$E5 belong to the SD/FS subsystem (sd.h). These must
- * stay clear of $C0-$DF: video pre-configures that whole range as the 32 direct
- * OAM sprite indexes, and audio init runs after video init, so any overlap
- * silently steals sprites from the 6502. */
+/* Index IDs $E6-$F0. $E0-$E5 belong to the SD/FS subsystem (sd.h) and $F1-$FF
+ * to the ROM kernel. These must stay clear of $C0-$DF: video pre-configures
+ * that whole range as the 32 direct OAM sprite indexes, and audio init runs
+ * after video init, so any overlap silently steals sprites from the 6502. */
 #define MIA_AUDIO_INDEX_ALL 0xE6u
 #define MIA_AUDIO_INDEX_VOICE0 0xE7u
 #define MIA_AUDIO_INDEX_VOICE1 0xE8u
@@ -120,6 +156,16 @@
 // pitch slide). With the voice released (after a REST, or at the start) there
 // is no note to continue, and TIE starts one exactly like NOTE.
 #define MIA_SEQ_OP_TIE       0x09u
+// SET_MOD: flags, source - the voice's SYNC and RING (flags bits 2 and 3, in
+// CONTROL's places) and, with bit 4, its filter routing (its ROUTE bit);
+// source is MOD_SOURCE, the voice that drives SYNC and RING. The gate is left
+// alone, so nothing restarts. Zero-duration.
+#define MIA_SEQ_OP_SET_MOD   0x0Au
+#define MIA_SEQ_MOD_FILTER   (1u << 4)
+// SET_FILTER: cutoff_l, cutoff_h, resonance, mode - the shared filter's
+// CUTOFF, RESONANCE and MODE (each voice's routing is SET_MOD's).
+// Zero-duration.
+#define MIA_SEQ_OP_SET_FILTER 0x0Bu
 
 // Live sequencer status, read through the existing per-voice audio index.
 // These reuse voice-record offsets $09-$0B, documented elsewhere as
@@ -137,6 +183,8 @@
 #define MIA_AUDIO_INDEX_SEQ_VOICE1 0xEDu
 #define MIA_AUDIO_INDEX_SEQ_VOICE2 0xEEu
 #define MIA_AUDIO_INDEX_SEQ_VOICE3 0xEFu
+// The filter block. The kernel's ids start after it.
+#define MIA_AUDIO_INDEX_FILTER 0xF0u
 
 _Static_assert(MIA_AUDIO_INDEX_ALL > 0xDFu,
                "audio indexes must not overlap the $C0-$DF video OAM sprite indexes");

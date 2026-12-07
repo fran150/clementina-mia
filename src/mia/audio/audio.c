@@ -83,13 +83,71 @@ typedef struct {
     uint8_t pan_l;
     uint8_t pan_r;
 
-    int8_t sample;
+    uint8_t mod_source;     // MOD_SOURCE: the voice driving SYNC and RING
+
     audio_adsr_state_t adsr;
     uint32_t vol;
     uint32_t phase;
-    uint32_t noise1;
-    uint32_t noise2;
+    uint32_t lfsr;          // the noise's 23-bit shift register
+    uint8_t noise8;         // ... and its output byte
 } audio_voice_t;
+
+// The filter: a state-variable filter in its topology-preserving form (stable
+// at every cutoff), run on the left and right sums of the routed voices. g is
+// tan(pi * cutoff / sample rate), kg is the damping k plus g and d is
+// 1 / (1 + k g + g^2), all Q16; the states are Q12 samples. Integer only, so the
+// emulator (clementina-6502) computes exactly the same samples.
+typedef struct {
+    uint16_t cutoff;
+    uint8_t resonance;
+    uint8_t mode;
+    uint8_t route;
+    uint32_t g;
+    uint32_t kg;
+    uint32_t d;
+    int32_t s1_l, s2_l, s1_r, s2_r;
+} audio_filter_t;
+
+#define AUDIO_FILTER_SHIFT 12u
+#define AUDIO_FILTER_STEP_HZ 80u
+// Q16 sqrt(2): the damping at RESONANCE 0 (Q 0.71); each step takes 299 off,
+// down to 16437 (Q 4) at 255.
+#define AUDIO_FILTER_K_MAX 92682u
+#define AUDIO_FILTER_K_STEP 299u
+
+// tan(pi * fc / 48000) in Q16 for fc = 0, 80, ..., 20000 Hz, interpolated
+// between. In RAM, not flash: the audio interrupt reads it.
+static const uint32_t __not_in_flash("audio") audio_filter_g[MIA_AUDIO_FILTER_CUTOFF_MAX / AUDIO_FILTER_STEP_HZ + 1u] = {
+    0, 343, 686, 1030, 1373, 1716, 2060, 2403, 2747, 3091,
+    3435, 3779, 4123, 4468, 4813, 5158, 5503, 5849, 6195, 6541,
+    6888, 7235, 7583, 7931, 8279, 8628, 8977, 9327, 9678, 10028,
+    10380, 10732, 11085, 11438, 11792, 12146, 12502, 12858, 13214, 13572,
+    13930, 14289, 14649, 15010, 15371, 15734, 16097, 16462, 16827, 17193,
+    17560, 17929, 18298, 18668, 19040, 19413, 19786, 20162, 20538, 20915,
+    21294, 21674, 22055, 22438, 22822, 23208, 23594, 23983, 24373, 24764,
+    25157, 25551, 25948, 26345, 26745, 27146, 27549, 27953, 28360, 28768,
+    29179, 29591, 30005, 30421, 30839, 31259, 31681, 32106, 32532, 32961,
+    33392, 33826, 34261, 34700, 35140, 35583, 36029, 36477, 36928, 37381,
+    37837, 38296, 38758, 39222, 39690, 40161, 40634, 41111, 41590, 42073,
+    42560, 43049, 43542, 44038, 44538, 45042, 45549, 46059, 46574, 47092,
+    47615, 48141, 48671, 49206, 49745, 50288, 50835, 51387, 51943, 52504,
+    53070, 53641, 54216, 54797, 55382, 55973, 56569, 57171, 57778, 58390,
+    59009, 59633, 60263, 60900, 61542, 62191, 62847, 63509, 64178, 64853,
+    65536, 66226, 66923, 67628, 68340, 69061, 69789, 70525, 71270, 72023,
+    72785, 73556, 74336, 75125, 75924, 76733, 77551, 78380, 79219, 80069,
+    80930, 81802, 82686, 83581, 84489, 85408, 86340, 87286, 88244, 89216,
+    90203, 91203, 92218, 93248, 94294, 95355, 96433, 97528, 98640, 99769,
+    100917, 102083, 103268, 104473, 105699, 106945, 108213, 109503, 110815, 112151,
+    113512, 114897, 116308, 117745, 119210, 120702, 122224, 123776, 125359, 126974,
+    128622, 130304, 132021, 133776, 135568, 137399, 139271, 141185, 143143, 145146,
+    147196, 149295, 151445, 153647, 155904, 158218, 160591, 163026, 165525, 168091,
+    170727, 173436, 176221, 179086, 182033, 185068, 188194, 191415, 194736, 198163,
+    201699, 205351, 209126, 213028, 217066, 221246, 225576, 230066, 234724, 239559,
+    244584,
+};
+_Static_assert(MIA_AUDIO_SAMPLE_RATE == 48000u, "audio_filter_g is computed for 48 kHz");
+
+static audio_filter_t audio_filter;
 
 // Background sequencer state, one per voice. See docs/audio-sequencer.md.
 // Owned entirely by Core 0 (decoded/applied from inside the audio ISR); the
@@ -109,7 +167,7 @@ typedef struct {
     uint16_t note_index;       // 1-based index of the current NOTE/TIE/REST; 0 = not started
 } audio_seq_t;
 
-static int8_t audio_sine_table[256];
+static uint8_t audio_sine_table[256];
 static audio_voice_t audio_voices[MIA_AUDIO_VOICE_COUNT];
 static audio_seq_t audio_seq[MIA_AUDIO_VOICE_COUNT];
 static uint32_t audio_seq_clock;   // free-running tick counter, internal only - never exposed to BASIC
@@ -258,9 +316,43 @@ static void audio_reset_voice_state(uint8_t voice) {
     state->pulse_width = 128;
     state->volume = MIA_AUDIO_VOICE_VOLUME_DEFAULT;
     state->adsr = audio_release;
-    state->noise1 = 0x67452301u + (uint32_t)voice * 0x11111111u;
-    state->noise2 = 0xEFCDAB89u - (uint32_t)voice * 0x01010101u;
+    state->lfsr = 0x7FFFFFu;
+    state->mod_source = (uint8_t)((voice + MIA_AUDIO_VOICE_COUNT - 1u) % MIA_AUDIO_VOICE_COUNT);
     audio_update_pan(state, 0);
+}
+
+// The filter's coefficients for its cutoff and resonance.
+static void __not_in_flash_func(audio_filter_update)(void) {
+    uint32_t cutoff = audio_filter.cutoff;
+    if (cutoff > MIA_AUDIO_FILTER_CUTOFF_MAX) {
+        cutoff = MIA_AUDIO_FILTER_CUTOFF_MAX;
+    }
+    uint32_t i = cutoff / AUDIO_FILTER_STEP_HZ;
+    uint32_t frac = cutoff % AUDIO_FILTER_STEP_HZ;
+    uint32_t g = audio_filter_g[i];
+    if (frac != 0u) {
+        g += (audio_filter_g[i + 1u] - g) * frac / AUDIO_FILTER_STEP_HZ;
+    }
+    uint32_t k = AUDIO_FILTER_K_MAX - AUDIO_FILTER_K_STEP * audio_filter.resonance;
+    uint32_t den = 65536u + (uint32_t)(((uint64_t)k * g) >> 16) + (uint32_t)(((uint64_t)g * g) >> 16);
+
+    audio_filter.g = g;
+    audio_filter.kg = k + g;
+    audio_filter.d = 0xFFFFFFFFu / den;
+}
+
+static void audio_filter_reset_state(void) {
+    memset(&audio_filter, 0, sizeof(audio_filter));
+    audio_filter_update();
+}
+
+// The filter block's registers, from RAM.
+static void __not_in_flash_func(audio_filter_sync)(void) {
+    audio_filter.cutoff = audio_read_u16(MIA_AUDIO_FILTER_OFFSET + MIA_AUDIO_FILTER_CUTOFF_L);
+    audio_filter.resonance = mem[MIA_AUDIO_FILTER_OFFSET + MIA_AUDIO_FILTER_RESONANCE];
+    audio_filter.mode = mem[MIA_AUDIO_FILTER_OFFSET + MIA_AUDIO_FILTER_MODE];
+    audio_filter.route = mem[MIA_AUDIO_FILTER_OFFSET + MIA_AUDIO_FILTER_ROUTE];
+    audio_filter_update();
 }
 
 static void __not_in_flash_func(audio_sync_voice_registers)(uint8_t voice) {
@@ -281,11 +373,13 @@ static void __not_in_flash_func(audio_sync_voice_registers)(uint8_t voice) {
     state->decay = attack_decay & 0x0Fu;
     state->sustain = sustain_release >> 4;
     state->release = sustain_release & 0x0Fu;
-    state->waveform = mem[base + MIA_AUDIO_VOICE_WAVEFORM] & 0x0Fu;
+    state->waveform = mem[base + MIA_AUDIO_VOICE_WAVEFORM];
+    state->mod_source = mem[base + MIA_AUDIO_VOICE_MOD_SOURCE] & (MIA_AUDIO_VOICE_COUNT - 1u);
     audio_update_pan(state, (int8_t)mem[base + MIA_AUDIO_VOICE_PAN]);
 
     if (control & MIA_AUDIO_CONTROL_RESET_PHASE) {
         state->phase = 0;
+        state->lfsr = 0x7FFFFFu;
     }
 
     if (!old_gate && new_gate) {
@@ -303,6 +397,7 @@ static void __not_in_flash_func(audio_sync_from_memory)(void) {
     for (uint8_t voice = 0; voice < MIA_AUDIO_VOICE_COUNT; voice++) {
         audio_sync_voice_registers(voice);
     }
+    audio_filter_sync();
 }
 
 static void __not_in_flash_func(audio_update_frequency)(uint8_t voice) {
@@ -314,6 +409,29 @@ static void __not_in_flash_func(audio_update_frequency)(uint8_t voice) {
 static void __not_in_flash_func(audio_apply_register)(uint8_t loc, uint8_t value) {
     if (loc == MIA_AUDIO_HEADER_VOLUME) {
         audio_master_volume = value;
+        return;
+    }
+
+    if (loc >= MIA_AUDIO_FILTER_OFFSET - MIA_AUDIO_STATE_OFFSET) {
+        switch (loc - (MIA_AUDIO_FILTER_OFFSET - MIA_AUDIO_STATE_OFFSET)) {
+            case MIA_AUDIO_FILTER_CUTOFF_L:
+            case MIA_AUDIO_FILTER_CUTOFF_H:
+                audio_filter.cutoff = audio_read_u16(MIA_AUDIO_FILTER_OFFSET + MIA_AUDIO_FILTER_CUTOFF_L);
+                audio_filter_update();
+                break;
+            case MIA_AUDIO_FILTER_RESONANCE:
+                audio_filter.resonance = value;
+                audio_filter_update();
+                break;
+            case MIA_AUDIO_FILTER_MODE:
+                audio_filter.mode = value;
+                break;
+            case MIA_AUDIO_FILTER_ROUTE:
+                audio_filter.route = value;
+                break;
+            default:
+                break;
+        }
         return;
     }
 
@@ -352,7 +470,10 @@ static void __not_in_flash_func(audio_apply_register)(uint8_t loc, uint8_t value
             state->release = value & 0x0Fu;
             break;
         case MIA_AUDIO_VOICE_WAVEFORM:
-            state->waveform = value & 0x0Fu;
+            state->waveform = value;
+            break;
+        case MIA_AUDIO_VOICE_MOD_SOURCE:
+            state->mod_source = value & (MIA_AUDIO_VOICE_COUNT - 1u);
             break;
         case MIA_AUDIO_VOICE_PAN:
             audio_update_pan(state, (int8_t)value);
@@ -363,6 +484,7 @@ static void __not_in_flash_func(audio_apply_register)(uint8_t loc, uint8_t value
 
             if (value & MIA_AUDIO_CONTROL_RESET_PHASE) {
                 state->phase = 0;
+                state->lfsr = 0x7FFFFFu;
             }
             if (!old_gate && new_gate) {
                 state->adsr = audio_attack;
@@ -436,33 +558,73 @@ static __force_inline void audio_update_envelope(audio_voice_t *voice) {
     }
 }
 
-static __force_inline int8_t audio_next_sample(audio_voice_t *voice) {
-    uint32_t old_phase = voice->phase;
-    voice->phase += voice->phase_inc;
-    uint8_t phase = voice->phase >> 24;
+// One step of the noise's shift register (bit 22 XOR bit 17 in at
+// the bottom), and its output byte: bits 20, 18, 14, 11, 9, 5, 2 and 0, as the
+// SID's eight noise output bits.
+static __force_inline void audio_clock_lfsr(audio_voice_t *voice) {
+    uint32_t r = voice->lfsr;
+    r = ((r << 1) | (((r >> 22) ^ (r >> 17)) & 1u)) & 0x7FFFFFu;
+    voice->lfsr = r;
+    voice->noise8 = (uint8_t)(((r >> 13) & 0x80u) | ((r >> 12) & 0x40u) | ((r >> 9) & 0x20u) |
+                              ((r >> 7) & 0x10u) | ((r >> 6) & 0x08u) | ((r >> 3) & 0x04u) |
+                              ((r >> 1) & 0x02u) | (r & 0x01u));
+}
 
-    switch (voice->waveform) {
-        case MIA_AUDIO_WAVE_SINE:
-            return audio_sine_table[phase];
-        case MIA_AUDIO_WAVE_PULSE:
-            return phase < voice->pulse_width ? 127 : -127;
-        case MIA_AUDIO_WAVE_SAW:
-            return (int8_t)(127 - phase);
-        case MIA_AUDIO_WAVE_TRIANGLE:
-            if (phase < 128u) {
-                return (int8_t)((int16_t)phase * 2 - 128);
-            }
-            return (int8_t)(127 - ((int16_t)(phase - 128u) * 2));
-        case MIA_AUDIO_WAVE_NOISE:
-            if (voice->phase < old_phase) {
-                voice->noise1 ^= voice->noise2;
-                voice->noise2 += voice->noise1;
-                voice->sample = (int8_t)(voice->noise2 & 0xFFu);
-            }
-            return voice->sample;
-        default:
-            return 0;
+// A voice's sample at its current phase: each selected waveform as an
+// unsigned byte, ANDed, then centred. source_phase is its MOD_SOURCE's (for
+// RING).
+static __force_inline int8_t audio_next_sample(audio_voice_t *voice, uint32_t source_phase) {
+    uint8_t phase = voice->phase >> 24;
+    uint8_t waveform = voice->waveform;
+
+    if (waveform == 0 || (waveform & MIA_AUDIO_WAVEFORM_RESERVED)) {
+        return 0;
     }
+    uint8_t out = 0xFFu;
+    if (waveform & MIA_AUDIO_WAVE_SINE) {
+        out &= audio_sine_table[phase];
+    }
+    if (waveform & MIA_AUDIO_WAVE_TRIANGLE) {
+        bool ring = (voice->control & MIA_AUDIO_CONTROL_RING) != 0;
+        uint8_t msb = ring ? (uint8_t)(phase ^ (source_phase >> 24)) : phase;
+        out &= (uint8_t)(((msb & 0x80u) ? (uint8_t)~phase : phase) << 1);
+    }
+    if (waveform & MIA_AUDIO_WAVE_SAW) {
+        out &= phase;
+    }
+    if (waveform & MIA_AUDIO_WAVE_PULSE) {
+        out &= phase >= voice->pulse_width ? 0xFFu : 0x00u;
+    }
+    if (waveform & MIA_AUDIO_WAVE_NOISE) {
+        out &= voice->noise8;
+    }
+    return (int8_t)((int16_t)out - 128);
+}
+
+// One sample of the filter on one channel: in is the routed voices' sum, the
+// result the selected outputs' sum.
+static __force_inline int32_t audio_filter_run(int32_t *s1, int32_t *s2, int32_t in) {
+    int32_t x = in * (1 << AUDIO_FILTER_SHIFT);
+    int32_t feedback = x - (int32_t)(((int64_t)audio_filter.kg * *s1) >> 16) - *s2;
+    int32_t hp = (int32_t)(((int64_t)feedback * audio_filter.d) >> 16);
+    int32_t v1 = (int32_t)(((int64_t)audio_filter.g * hp) >> 16);
+    int32_t bp = v1 + *s1;
+    *s1 = bp + v1;
+    int32_t v2 = (int32_t)(((int64_t)audio_filter.g * bp) >> 16);
+    int32_t lp = v2 + *s2;
+    *s2 = lp + v2;
+
+    int32_t out = 0;
+    if (audio_filter.mode & MIA_AUDIO_FILTER_MODE_LOW_PASS) {
+        out += lp;
+    }
+    if (audio_filter.mode & MIA_AUDIO_FILTER_MODE_BAND_PASS) {
+        out += bp;
+    }
+    if (audio_filter.mode & MIA_AUDIO_FILTER_MODE_HIGH_PASS) {
+        out += hp;
+    }
+    return out >> AUDIO_FILTER_SHIFT;
 }
 
 /**************************************************************************************************
@@ -482,9 +644,19 @@ static void __not_in_flash_func(audio_seq_write_reg)(uint8_t voice, uint8_t fiel
     audio_apply_register((uint8_t)(base + field - MIA_AUDIO_STATE_OFFSET), value);
 }
 
+// A filter-block write from a track: mirrored in mem[] and applied like a
+// program's.
+static void __not_in_flash_func(audio_seq_write_filter)(uint8_t field, uint8_t value) {
+    mem[MIA_AUDIO_FILTER_OFFSET + field] = value;
+    audio_apply_register((uint8_t)(MIA_AUDIO_FILTER_OFFSET - MIA_AUDIO_STATE_OFFSET + field), value);
+}
+
+// The sequencer plays the gate (and restarts the phase with it); SYNC and RING
+// stay as the program set them.
 static void __not_in_flash_func(audio_seq_gate)(uint8_t voice, bool on) {
+    uint8_t keep = audio_voices[voice].control & (MIA_AUDIO_CONTROL_SYNC | MIA_AUDIO_CONTROL_RING);
     audio_seq_write_reg(voice, MIA_AUDIO_VOICE_CONTROL,
-                         on ? (MIA_AUDIO_CONTROL_GATE | MIA_AUDIO_CONTROL_RESET_PHASE) : 0);
+                         keep | (on ? (MIA_AUDIO_CONTROL_GATE | MIA_AUDIO_CONTROL_RESET_PHASE) : 0));
 }
 
 static void __not_in_flash_func(audio_seq_apply_freq)(uint8_t voice, uint32_t cursor) {
@@ -536,6 +708,25 @@ static void __not_in_flash_func(audio_seq_apply_config_op)(uint8_t voice, uint32
         case MIA_SEQ_OP_SET_PULSE:
             audio_seq_write_reg(voice, MIA_AUDIO_VOICE_PULSE_WIDTH, mem[cursor + 1]);
             break;
+        case MIA_SEQ_OP_SET_MOD: {
+            uint8_t flags = mem[cursor + 1];
+            uint8_t route = mem[MIA_AUDIO_FILTER_OFFSET + MIA_AUDIO_FILTER_ROUTE];
+            uint8_t bit = (uint8_t)(1u << voice);
+            audio_seq_write_reg(voice, MIA_AUDIO_VOICE_MOD_SOURCE, mem[cursor + 2] & 0x03u);
+            // The gate stays as it is, and without RESET_PHASE nothing restarts.
+            audio_seq_write_reg(voice, MIA_AUDIO_VOICE_CONTROL,
+                                (uint8_t)((audio_voices[voice].control & MIA_AUDIO_CONTROL_GATE) |
+                                          (flags & (MIA_AUDIO_CONTROL_SYNC | MIA_AUDIO_CONTROL_RING))));
+            audio_seq_write_filter(MIA_AUDIO_FILTER_ROUTE,
+                                   (uint8_t)((flags & MIA_SEQ_MOD_FILTER) ? (route | bit) : (route & ~bit)));
+            break;
+        }
+        case MIA_SEQ_OP_SET_FILTER:
+            audio_seq_write_filter(MIA_AUDIO_FILTER_CUTOFF_L, mem[cursor + 1]);
+            audio_seq_write_filter(MIA_AUDIO_FILTER_CUTOFF_H, mem[cursor + 2]);
+            audio_seq_write_filter(MIA_AUDIO_FILTER_RESONANCE, mem[cursor + 3]);
+            audio_seq_write_filter(MIA_AUDIO_FILTER_MODE, mem[cursor + 4]);
+            break;
         default:
             break;
     }
@@ -555,6 +746,8 @@ static uint8_t __not_in_flash_func(audio_seq_record_size)(uint8_t op) {
         case MIA_SEQ_OP_SET_PULSE: return 2u;
         case MIA_SEQ_OP_JUMP:      return 4u; // op + offset(3)
         case MIA_SEQ_OP_TIE:       return 6u;  // op + freq_l + freq_h + dur(3)
+        case MIA_SEQ_OP_SET_MOD:   return 3u;  // op + flags + source
+        case MIA_SEQ_OP_SET_FILTER: return 5u; // op + cutoff(2) + resonance + mode
         default:                   return 0u;
     }
 }
@@ -970,26 +1163,66 @@ __time_critical_func(audio_irq_handler)(void) {
         audio_subsample = 0;
     }
 
-    int16_t sample_l = 0;
-    int16_t sample_r = 0;
+    // The oscillators step together, so SYNC and RING see their source's
+    // same sample: first every phase moves on (and the noise clocks 16 times
+    // a cycle), then hard sync restarts phases, then the waveforms are read.
+    uint32_t msb_rising = 0;
+
+    for (uint8_t i = 0; i < MIA_AUDIO_VOICE_COUNT; i++) {
+        audio_voice_t *voice = &audio_voices[i];
+        uint32_t old = voice->phase;
+        uint32_t now = old + voice->phase_inc;
+
+        voice->phase = now;
+        msb_rising |= ((now & ~old) >> 31) << i;
+        if ((voice->waveform & MIA_AUDIO_WAVE_NOISE) && ((now ^ old) >> 28)) {
+            audio_clock_lfsr(voice);
+        }
+    }
+    for (uint8_t i = 0; i < MIA_AUDIO_VOICE_COUNT; i++) {
+        audio_voice_t *voice = &audio_voices[i];
+        if ((voice->control & MIA_AUDIO_CONTROL_SYNC) && (msb_rising & (1u << voice->mod_source))) {
+            voice->phase = 0;
+        }
+    }
+
+    int32_t sample_l = 0;
+    int32_t sample_r = 0;
+    int32_t filter_l = 0;
+    int32_t filter_r = 0;
+    uint8_t route = audio_filter.route;
 
     for (uint8_t i = 0; i < MIA_AUDIO_VOICE_COUNT; i++) {
         audio_voice_t *voice = &audio_voices[i];
 
-        int16_t sample = audio_next_sample(voice);
-        sample = ((int32_t)sample * (int32_t)(voice->vol >> 16)) >> 8;
-        sample = ((int32_t)sample * (int32_t)voice->volume) >> 8;
+        int32_t sample = audio_next_sample(voice, audio_voices[voice->mod_source].phase);
+        sample = (sample * (int32_t)(voice->vol >> 16)) >> 8;
+        sample = (sample * (int32_t)voice->volume) >> 8;
 
-        sample_l += ((int32_t)sample * voice->pan_l) >> 7;
-        sample_r += ((int32_t)sample * voice->pan_r) >> 7;
+        int32_t left = (sample * voice->pan_l) >> 7;
+        int32_t right = (sample * voice->pan_r) >> 7;
+        if (route & (1u << i)) {
+            filter_l += left;
+            filter_r += right;
+        } else {
+            sample_l += left;
+            sample_r += right;
+        }
     }
 
-    uint16_t master_gain = audio_master_gain();
-    sample_l = (int16_t)(((int32_t)sample_l * master_gain) >> 8);
-    sample_r = (int16_t)(((int32_t)sample_r * master_gain) >> 8);
+    if (route) {
+        sample_l += audio_filter_run(&audio_filter.s1_l, &audio_filter.s2_l, filter_l);
+        sample_r += audio_filter_run(&audio_filter.s1_r, &audio_filter.s2_r, filter_r);
+    } else {
+        audio_filter.s1_l = audio_filter.s2_l = audio_filter.s1_r = audio_filter.s2_r = 0;
+    }
 
-    int16_t max_val = (1 << (AUDIO_PWM_BITS - 1)) - 1;
-    int16_t min_val = -(1 << (AUDIO_PWM_BITS - 1));
+    int32_t master_gain = audio_master_gain();
+    sample_l = (sample_l * master_gain) >> 8;
+    sample_r = (sample_r * master_gain) >> 8;
+
+    int32_t max_val = (1 << (AUDIO_PWM_BITS - 1)) - 1;
+    int32_t min_val = -(1 << (AUDIO_PWM_BITS - 1));
 
     if (sample_l < min_val) sample_l = min_val;
     if (sample_l > max_val) sample_l = max_val;
@@ -1067,7 +1300,7 @@ void mia_audio_init(void) {
     gpio_set_function(MIA_AUDIO_R_PIN, GPIO_FUNC_PWM);
 
     for (uint32_t i = 0; i < 256u; i++) {
-        audio_sine_table[i] = (int8_t)lround(sin((M_PI * 2.0 / 256.0) * (double)i) * 127.0);
+        audio_sine_table[i] = (uint8_t)lround(127.5 + sin((M_PI * 2.0 / 256.0) * (double)i) * 127.5);
     }
 
     irq_set_priority(PWM_IRQ_WRAP_0, PICO_DEFAULT_IRQ_PRIORITY + 0x10);
@@ -1146,7 +1379,9 @@ void mia_audio_reset_runtime_state(void) {
         mem[base + MIA_AUDIO_VOICE_PAN] = 0;
         mem[base + MIA_AUDIO_VOICE_VOLUME] = MIA_AUDIO_VOICE_VOLUME_DEFAULT;
         audio_reset_voice_state(voice);
+        mem[base + MIA_AUDIO_VOICE_MOD_SOURCE] = audio_voices[voice].mod_source;
     }
+    audio_filter_reset_state();
 
     audio_queue_head = 0;
     audio_queue_tail = 0;
@@ -1237,13 +1472,21 @@ void mia_audio_print_status(void) {
     printf("  block:     $%05X-$%05X\n",
            MIA_AUDIO_STATE_OFFSET,
            MIA_AUDIO_STATE_OFFSET + MIA_AUDIO_STATE_SIZE - 1u);
-    printf("  indexes:   all:$%02X  ch0:$%02X ch1:$%02X ch2:$%02X ch3:$%02X  header:$%02X\n",
+    printf("  indexes:   all:$%02X  ch0:$%02X ch1:$%02X ch2:$%02X ch3:$%02X  header:$%02X  filter:$%02X\n",
            MIA_AUDIO_INDEX_ALL,
            MIA_AUDIO_INDEX_VOICE0,
            MIA_AUDIO_INDEX_VOICE1,
            MIA_AUDIO_INDEX_VOICE2,
            MIA_AUDIO_INDEX_VOICE3,
-           MIA_AUDIO_INDEX_HEADER);
+           MIA_AUDIO_INDEX_HEADER,
+           MIA_AUDIO_INDEX_FILTER);
+    printf("  filter:    cutoff:%u Hz  resonance:%u  mode:%s%s%s  route:$%X\n",
+           (unsigned)audio_read_u16(MIA_AUDIO_FILTER_OFFSET + MIA_AUDIO_FILTER_CUTOFF_L),
+           (unsigned)mem[MIA_AUDIO_FILTER_OFFSET + MIA_AUDIO_FILTER_RESONANCE],
+           (mem[MIA_AUDIO_FILTER_OFFSET + MIA_AUDIO_FILTER_MODE] & MIA_AUDIO_FILTER_MODE_LOW_PASS) ? "LP " : "",
+           (mem[MIA_AUDIO_FILTER_OFFSET + MIA_AUDIO_FILTER_MODE] & MIA_AUDIO_FILTER_MODE_BAND_PASS) ? "BP " : "",
+           (mem[MIA_AUDIO_FILTER_OFFSET + MIA_AUDIO_FILTER_MODE] & MIA_AUDIO_FILTER_MODE_HIGH_PASS) ? "HP" : "",
+           (unsigned)mem[MIA_AUDIO_FILTER_OFFSET + MIA_AUDIO_FILTER_ROUTE]);
     printf("  queue:     head:%u tail:%u overflow:%s\n",
            (unsigned)audio_queue_head,
            (unsigned)audio_queue_tail,
@@ -1256,7 +1499,7 @@ void mia_audio_print_status(void) {
         uint8_t sustain_release = mem[base + MIA_AUDIO_VOICE_SUSTAIN_RELEASE];
         uint8_t control = mem[base + MIA_AUDIO_VOICE_CONTROL];
 
-        printf("  ch%u:      freq:%u.%u Hz  wave:%u  pulse:%u  vol:%u  pan:%d  AD:%X/%X  SR:%X/%X  gate:%s\n",
+        printf("  ch%u:      freq:%u.%u Hz  wave:$%02X  pulse:%u  vol:%u  pan:%d  AD:%X/%X  SR:%X/%X  gate:%s%s%s  mod:%u\n",
                voice,
                freq_q4 >> 4,
                (unsigned)((freq_q4 & 0x0Fu) * 10u / 16u),
@@ -1268,7 +1511,10 @@ void mia_audio_print_status(void) {
                attack_decay & 0x0Fu,
                sustain_release >> 4,
                sustain_release & 0x0Fu,
-               (control & MIA_AUDIO_CONTROL_GATE) ? "on" : "off");
+               (control & MIA_AUDIO_CONTROL_GATE) ? "on" : "off",
+               (control & MIA_AUDIO_CONTROL_SYNC) ? " sync" : "",
+               (control & MIA_AUDIO_CONTROL_RING) ? " ring" : "",
+               (unsigned)(mem[base + MIA_AUDIO_VOICE_MOD_SOURCE] & (MIA_AUDIO_VOICE_COUNT - 1u)));
     }
 }
 
@@ -1279,6 +1525,7 @@ static void audio_configure_indexes(void) {
     audio_configure_index(MIA_AUDIO_INDEX_VOICE2, MIA_AUDIO_VOICE_OFFSET(2), MIA_AUDIO_VOICE_SIZE);
     audio_configure_index(MIA_AUDIO_INDEX_VOICE3, MIA_AUDIO_VOICE_OFFSET(3), MIA_AUDIO_VOICE_SIZE);
     audio_configure_index(MIA_AUDIO_INDEX_HEADER, MIA_AUDIO_HEADER_OFFSET, MIA_AUDIO_HEADER_SIZE);
+    audio_configure_index(MIA_AUDIO_INDEX_FILTER, MIA_AUDIO_FILTER_OFFSET, MIA_AUDIO_FILTER_SIZE);
 
     // Sequencer status: parked at voice offset $09 so PLAYING(v)/CUE(v) can
     // poll SEQ_NOTE_INDEX_L/H and SEQ_STATUS without stepping through the

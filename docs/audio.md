@@ -17,7 +17,9 @@ The first implementation provides:
 | Output sample rate | 48,000 Hz |
 | Tick rate (sequencer, envelopes, register writes) | 24,000 Hz |
 | Frequency register | unsigned 12.4 fixed-point Hz |
-| Waveforms | sine, pulse, saw, triangle, noise |
+| Waveforms | sine, triangle, saw, pulse, noise, combinable |
+| Modulation | hard sync and ring modulation from another voice |
+| Filter | one SID-style state-variable filter: low-, band-, high-pass, cutoff in Hz, resonance, per-voice routing |
 | Envelope | attack, decay, sustain, release |
 | Panning | signed 8-bit, clamped to `-64..63` |
 | Master volume | 4-bit, `0..15` (SID `$D418`-style) |
@@ -88,7 +90,7 @@ no amplifier and no speaker.
 
 ## Memory Map
 
-Audio state lives in MIA RAM at `$12000-$1204F`. It is outside the syncable video
+Audio state lives in MIA RAM at `$12000-$1205F`. It is outside the syncable video
 region, so audio writes do not dirty video pages.
 
 | Range | Size | Description |
@@ -98,6 +100,7 @@ region, so audio writes do not dirty video pages.
 | `$12020-$1202F` | 16 | Voice 1 |
 | `$12030-$1203F` | 16 | Voice 2 |
 | `$12040-$1204F` | 16 | Voice 3 |
+| `$12050-$1205F` | 16 | Filter |
 
 ### Header
 
@@ -105,7 +108,7 @@ Offsets in this table are relative to `$12000`.
 
 | Offset | Name | Access | Description |
 | ---: | --- | --- | --- |
-| `$00` | `AUDIO_VERSION` | read | Audio memory layout version. Current value is `2`. Version `2` widened each voice record from 8 to 16 bytes and added `AUDIO_VOLUME` and per-voice `VOLUME`. |
+| `$00` | `AUDIO_VERSION` | read | Audio memory layout version. Current value is `3`. Version `2` widened each voice record from 8 to 16 bytes and added `AUDIO_VOLUME` and per-voice `VOLUME`. Version `3` added the filter block, `MOD_SOURCE` and the `SYNC` and `RING` control bits, and made `WAVEFORM` a set of waveform bits. |
 | `$01` | `AUDIO_VOLUME` | read/write | Master volume, `0..15`. `0` is silent, `15` is full. Only the low nibble is used. Defaults to `15`. |
 | `$02` | `AUDIO_STATUS` | read | Audio status flags. |
 | `$03` | `AUDIO_CHANNELS` | read | Number of voices. Current value is `4`. |
@@ -126,7 +129,7 @@ Enabling or resetting audio clears the overflow status bit.
 ### Voice Registers
 
 Each voice is 16 bytes. Offsets in this table are relative to the start of a
-voice record. Offsets `$0C-$0F` are reserved for future per-voice controls;
+voice record. Offsets `$0D-$0F` are reserved for future per-voice controls;
 write zero.
 
 | Offset | Name | Description |
@@ -136,33 +139,87 @@ write zero.
 | `$02` | `PULSE_WIDTH` | Pulse waveform duty threshold, `0..255`. `128` is near 50 percent. |
 | `$03` | `ATTACK_DECAY` | High nibble attack rate, low nibble decay rate. |
 | `$04` | `SUSTAIN_RELEASE` | High nibble sustain level, low nibble release rate. |
-| `$05` | `WAVEFORM` | Waveform selector. |
+| `$05` | `WAVEFORM` | Waveform bits. |
 | `$06` | `PAN` | Signed pan. `-64` left, `0` center, `63` right. |
 | `$07` | `CONTROL` | Gate and phase control bits. |
 | `$08` | `VOLUME` | Linear per-voice volume, `0..255`. `255` is unity. Defaults to `255`. |
 | `$09-$0B` | `SEQ_NOTE_INDEX`/`SEQ_STATUS` | Live background-sequencer status, continuously rewritten by the audio ISR — not a program-writable register. See [audio-sequencer.md](audio-sequencer.md). |
-| `$0C-$0F` | reserved | Write zero. |
+| `$0C` | `MOD_SOURCE` | Bits 0-1: the voice whose oscillator drives this voice's `SYNC` and `RING`. Reset makes it the previous voice: voice 0 follows voice 3, 1 follows 0, 2 follows 1, 3 follows 2. |
+| `$0D-$0F` | reserved | Write zero. |
 
 Frequency uses `value = frequency_hz * 16`. For example, A4 at 440 Hz is
 `440 * 16 = 7040`, or `$1B80`.
 
-`WAVEFORM` values:
+`WAVEFORM` bits:
 
-| Value | Name | Description |
-| ---: | --- | --- |
-| `$00` | sine | 256-entry sine table. |
-| `$01` | pulse | Pulse/square wave using `PULSE_WIDTH`. |
-| `$02` | saw | Falling sawtooth. |
-| `$03` | triangle | Triangle wave. |
-| `$04` | noise | Pitched pseudo-random noise. |
+| Bit | Value | Name | Description |
+| ---: | ---: | --- | --- |
+| 3 | `$08` | sine | 256-entry sine table. |
+| 4 | `$10` | triangle | The SID's triangle. |
+| 5 | `$20` | saw | The SID's rising sawtooth. |
+| 6 | `$40` | pulse | High while the phase's top byte is `PULSE_WIDTH` or more, as the SID's. |
+| 7 | `$80` | noise | The SID's noise: its 23-bit LFSR (bit 22 XOR bit 17 shifted in), clocked 16 times per cycle, its output bits 20, 18, 14, 11, 9, 5, 2 and 0. |
+
+Bits 4-7 sit where the SID's control register has its waveforms, so a SID
+program can pass its waveform bits through, and its frequency register's value,
+converted to Hz, without scaling it. Set together, waveforms sound the bitwise
+AND of their unsigned 8-bit outputs, an approximation of the SID's combined
+waveforms (for example `$50` pulse and triangle). `$00` silences the voice, and
+so does any value with a reserved bit (0-2) set.
 
 `CONTROL` bits:
 
 | Bit | Name | Meaning |
 | ---: | --- | --- |
 | 0 | `GATE` | `1` starts attack, `0` starts release. |
-| 1 | `RESET_PHASE` | Reset oscillator phase when this byte is written. |
-| 2-7 | reserved | Write zero. |
+| 1 | `RESET_PHASE` | Reset oscillator phase when this byte is written; also reseeds the noise's LFSR to `$7FFFFF`, as the SID's test bit does. |
+| 2 | `SYNC` | Hard sync: the phase restarts each time `MOD_SOURCE`'s phase reaches half way (its top bit rises). |
+| 3 | `RING` | Ring modulation: the triangle (`$10`) inverts while `MOD_SOURCE`'s phase is in its upper half. |
+| 4-7 | reserved | Write zero. |
+
+Every voice's phase steps before any sync is applied, so a voice synced to
+another sees that voice's same sample, whatever their order, as on the SID.
+The background sequencer's notes and rests change only the gate (and the
+phase reset), so `SYNC` and `RING` stay set through a track.
+
+### Filter Registers
+
+Offsets in this table are relative to `$12050`.
+
+| Offset | Name | Description |
+| ---: | --- | --- |
+| `$00` | `CUTOFF_L` | Low byte of the cutoff frequency in Hz. |
+| `$01` | `CUTOFF_H` | High byte. Values above `20000` act as `20000`. |
+| `$02` | `RESONANCE` | `0` (Q 0.71, none) to `255` (Q 4). |
+| `$03` | `MODE` | Bit 0 low-pass, bit 1 band-pass, bit 2 high-pass. The selected outputs are summed: low-pass and high-pass together are a notch. |
+| `$04` | `ROUTE` | Bit `v` sends voice `v` through the filter instead of straight to the mix. |
+| `$05-$0F` | reserved | Write zero. |
+
+The filter is one 12 dB/octave state-variable filter in its
+topology-preserving form, stable at every cutoff and resonance. It runs on the
+left and right sums of the routed voices, after their envelope, `VOLUME` and
+`PAN`, and its output joins the other voices in the mix. A routed voice is
+silent while `MODE` is `0`, as on the SID. Everything resets to `0`, so nothing
+is filtered until a program sets `ROUTE`.
+
+The arithmetic is integer only, the same in the emulator, so both render the
+same samples:
+
+```text
+g  = tan(pi * cutoff / 48000) in Q16 (a table every 80 Hz, interpolated)
+k  = 92682 - 299 * RESONANCE                       (Q16: sqrt(2) down to 0.25)
+kg = k + g
+d  = $FFFFFFFF / (65536 + k*g/65536 + g*g/65536)
+per sample, per channel, with x = input * 4096 and states s1, s2:
+  hp = (x - kg*s1/65536 - s2) * d / 65536
+  v1 = g*hp/65536;  bp = v1 + s1;  s1 = bp + v1
+  v2 = g*bp/65536;  lp = v2 + s2;  s2 = lp + v2
+  out = (the selected of lp, bp, hp, summed) / 4096
+```
+
+The SID's 11-bit cutoff register maps to about `30 + 5.8 * value` Hz by its data
+sheet (real 6581 chips vary), and its 4-bit resonance to roughly
+`RESONANCE = 13 * value`.
 
 ## Envelope Rates
 
@@ -227,7 +284,7 @@ Two gain stages sit after the envelope:
 The full per-voice chain is:
 
 ```text
-oscillator -> envelope (ADSR) -> VOLUME (0..255) -> PAN -> mix -> AUDIO_VOLUME (0..15) -> clamp
+oscillator -> envelope (ADSR) -> VOLUME (0..255) -> PAN -> [filter, if routed] -> mix -> AUDIO_VOLUME (0..15) -> clamp
 ```
 
 The envelope still governs the note contour, and `SUSTAIN` still sets the held
@@ -240,12 +297,12 @@ Both default to full and both accept live updates while audio is active.
 ## Indexes
 
 MIA configures fixed indexes for audio during runtime reset. They sit at
-`$E6-$EF`, directly after the SD/FS indexes (`$E0-$E5`), and deliberately clear
-of the `$C0-$DF` video OAM sprite indexes:
+`$E6-$F0`, between the SD/FS indexes (`$E0-$E5`) and the kernel's (`$F1-$FF`),
+and deliberately clear of the `$C0-$DF` video OAM sprite indexes.
 
 | Index | Range | Description |
 | ---: | ---: | --- |
-| `$E6` | `$12000-$1204F` | Whole audio block. |
+| `$E6` | `$12000-$1205F` | Whole audio block. |
 | `$E7` | `$12010-$1201F` | Voice 0. |
 | `$E8` | `$12020-$1202F` | Voice 1. |
 | `$E9` | `$12030-$1203F` | Voice 2. |
@@ -255,6 +312,7 @@ of the `$C0-$DF` video OAM sprite indexes:
 | `$ED` | `$12029-$1202B` | Voice 1 sequencer status. |
 | `$EE` | `$12039-$1203B` | Voice 2 sequencer status. |
 | `$EF` | `$12049-$1204B` | Voice 3 sequencer status. |
+| `$F0` | `$12050-$1205F` | Filter. |
 
 All audio indexes step on reads and writes and wrap within their configured
 range. Each voice index now spans the full 16-byte record: a program that writes
@@ -289,7 +347,8 @@ and issue `AUDIO_ENABLE` before playing notes. The five `AUDIO_SEQ_*`/
 While audio is active, byte writes through `IDXA_PORT` or `IDXB_PORT` into the
 audio block are queued and applied by the audio IRQ. This makes changes audible
 on the next audio tick, normally within about 42 microseconds at 24 kHz. This
-includes the header `AUDIO_VOLUME` byte and each voice's `VOLUME` byte.
+includes the header `AUDIO_VOLUME` byte, each voice's `VOLUME` and
+`MOD_SOURCE` bytes and the filter block.
 
 Bulk DMA copies inside MIA RAM update the bytes but do not generate live audio
 queue entries. If a program bulk-copies a prepared audio register block while

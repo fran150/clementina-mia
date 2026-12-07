@@ -684,7 +684,7 @@ static void cmd_sd(const char *args) {
         return;
     }
 
-    if (mia_sd_request(command)) {
+    if (mia_sd_console_request(command)) {
         printf("SD: %s requested\n", name);
     } else {
         printf("SD: busy or invalid request\n");

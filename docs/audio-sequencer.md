@@ -38,7 +38,7 @@ anywhere in MIA RAM — there is no per-track size limit to outgrow, and no
 reserved carve-out protecting it from other regions by construction the way
 the old fixed layout did. The caller is responsible for picking a base that
 doesn't collide with the syncable video region (`$00020-$10D4F`), input/clock
-state (`$11000-$1107F`), the audio register block (`$12000-$1204F`), SD/FS
+state (`$11000-$1107F`), the audio register block (`$12000-$1205F`), SD/FS
 state (`$13000-$13BFF` — control block, sector/path/dir/transfer buffers, see
 `sd.md`), or another voice's own track. `$14000-$3FFFF` (176 KiB) is the
 programs' block of MIA RAM (see the MIA RAM map in the README) and the natural
@@ -74,6 +74,13 @@ the source tempo/length, never recomputed by MIA.
 | `SET_PULSE` | `$07` | `pulse_width` | Write `PULSE_WIDTH`. Zero-duration. |
 | `JUMP` | `$08` | `offset_l, offset_m, offset_h` | Set cursor to (address right after this record) + `offset`, a **signed 24-bit little-endian** value. Zero-duration; does not advance the note index. |
 | `TIE` | `$09` | `freq_l, freq_h, dur_l, dur_m, dur_h` | While the gate is up, write `FREQ_L`/`FREQ_H` only; gate, phase and envelope carry on. With the voice released, act exactly like `NOTE`. Hold for `dur` ticks. Advances the note index. |
+| `SET_MOD` | `$0A` | `flags, source` | Set the voice's `SYNC` (flags bit 2) and `RING` (bit 3) in `CONTROL`, its bit in the filter's `ROUTE` (bit 4, `MIA_SEQ_MOD_FILTER`), and `MOD_SOURCE` to `source` (bits 0-1). The gate stays as it is, so nothing restarts. Zero-duration. |
+| `SET_FILTER` | `$0B` | `cutoff_l, cutoff_h, resonance, mode` | Write the filter's `CUTOFF`, `RESONANCE` and `MODE`; it is shared by all voices. Zero-duration. |
+
+`NOTE`, `REST` and a `TIE` that starts a note write only the gate and phase
+reset into `CONTROL`: its `SYNC` and `RING` bits stay as the program or a
+`SET_MOD` set them, so a voice set up for hard sync or ring modulation keeps
+it through its track.
 
 Every register write an event makes goes through the exact same
 `audio_apply_register` path a live 6502 write already uses (mirrored into

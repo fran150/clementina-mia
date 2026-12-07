@@ -279,6 +279,12 @@ asynchronous from the 6502 perspective:
 The existing `IRQ_COMMAND` still reports that the command request was accepted
 by the command dispatcher; it is not the SD/FS completion event.
 
+One SD/FS command runs at a time. A 6502 command sent while another is pending
+or running is dropped with `ERROR_SD_BUSY`, and the running command then
+finishes with `ERROR_SD_BUSY` as its result unless it fails on its own. A
+program waiting on either one sees the error, never a success that belongs to
+the other command.
+
 | Command | Id | Parameters | Description |
 | --- | ---: | --- | --- |
 | `SD_INIT` | `$70` | none | Initialize the physical SD card. Updates card type and capacity. |
@@ -374,7 +380,7 @@ SD/FS failures are reported through the normal MIA error queue and mirrored in
 
 | Code | Name | Meaning |
 | ---: | --- | --- |
-| `$70` | `ERROR_SD_BUSY` | A new request was made while SD/FS was busy. |
+| `$70` | `ERROR_SD_BUSY` | A new request was made while SD/FS was busy. MIA dropped it, and the running request reports this error too unless it fails on its own. |
 | `$71` | `ERROR_SD_INIT_FAILED` | SD card initialization failed. |
 | `$72` | `ERROR_SD_NOT_READY` | A raw sector command ran before initialization. |
 | `$73` | `ERROR_SD_READ_FAILED` | Raw sector read failed. |

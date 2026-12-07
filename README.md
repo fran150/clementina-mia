@@ -236,12 +236,12 @@ programs own everything above it.
 | ----- | ---- | ----- | --- |
 | `$00000-$10D4F` | 68,944 B | Video | Local header and render control, palettes (`$00100`), CHR banks (`$00200`), background nametables and attributes (`$0C200`), overlay (`$10080`), OAM (`$10850`). See [video-programmer-guide.md](docs/video-programmer-guide.md). |
 | `$11000-$1107F` | 128 B | Input | Input state; clock snapshot at `$11078-$1107F`. See [input.md](docs/input.md). |
-| `$12000-$1204F` | 80 B | Audio | Audio registers. See [audio.md](docs/audio.md). |
+| `$12000-$1205F` | 96 B | Audio | Audio registers: header, voices, filter. See [audio.md](docs/audio.md). |
 | `$13000-$13BFF` | 3 KiB | SD/FS | Control block and buffers. See [sd.md](docs/sd.md). |
 | `$14000-$3FFFF` | 176 KiB | Programs | Free. |
 
 - The gaps below `$14000` (`$10D50-$10FFF`, `$11080-$11FFF`,
-  `$12050-$12FFF`, `$13C00-$13FFF`) belong to the firmware too, so new
+  `$12060-$12FFF`, `$13C00-$13FFF`) belong to the firmware too, so new
   firmware state can go there without moving anything programs use.
 - The firmware touches `$14000-$3FFFF` only where a program points it (an
   index, a DMA copy, an SD transfer or a sequencer track), and no reset clears

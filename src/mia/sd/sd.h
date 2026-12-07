@@ -158,7 +158,18 @@ void mia_sd_service(void);
 // 4 KB stack and must not touch the card or SD state. NULL turns it off.
 void mia_sd_set_wait_service(void (*service)(void));
 
+// The wait service's stack: its size, and the deepest it has gone since boot
+// (status sys).
+uint32_t mia_sd_wait_stack_size(void);
+uint32_t mia_sd_wait_stack_peak(void);
+
+// Queues a 6502 SD/FS command. While another one is pending or running it is
+// dropped (ERROR_SD_BUSY), and the running one then reports ERROR_SD_BUSY
+// unless it fails on its own, so a program waiting on either never reads the
+// drop as success.
 bool mia_sd_request(uint8_t command);
+// The same for the USB console's commands: a dropped one is only refused.
+bool mia_sd_console_request(uint8_t command);
 
 // Sets up the SD pins with the card deselected. main() calls it first thing,
 // so the card is not left selected while the rest of boot runs.

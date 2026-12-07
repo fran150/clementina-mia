@@ -42,22 +42,35 @@ IIDX_AUDIO_SEQ0   = $EC   ; voice 0 sequencer status (SEQ_NOTE_INDEX/SEQ_STATUS)
 IIDX_AUDIO_SEQ1   = $ED   ; voice 1
 IIDX_AUDIO_SEQ2   = $EE   ; voice 2
 IIDX_AUDIO_SEQ3   = $EF   ; voice 3
+IIDX_AUDIO_FILTER = $F0   ; the filter block, $12050-$1205F
 
-AUDIO_WAVE_SINE     = $00
-AUDIO_WAVE_PULSE    = $01
-AUDIO_WAVE_SAW      = $02
-AUDIO_WAVE_TRIANGLE = $03
-AUDIO_WAVE_NOISE    = $04
+AUDIO_WAVE_SINE     = $08       ; WAVEFORM bits: add them to combine
+AUDIO_WAVE_TRIANGLE = $10
+AUDIO_WAVE_SAW      = $20
+AUDIO_WAVE_PULSE    = $40
+AUDIO_WAVE_NOISE    = $80
 
 AUDIO_GATE        = %00000001
 AUDIO_RESET_PHASE = %00000010
+AUDIO_SYNC        = %00000100   ; hard sync to the MOD_SOURCE voice
+AUDIO_RING        = %00001000   ; ring-modulate a triangle by MOD_SOURCE
+
+; The filter block (IIDX_AUDIO_FILTER): offsets and MODE bits
+AUDIO_FILTER_CUTOFF_L  = $00    ; Hz, 16-bit
+AUDIO_FILTER_CUTOFF_H  = $01
+AUDIO_FILTER_RESONANCE = $02    ; 0-255
+AUDIO_FILTER_MODE      = $03
+AUDIO_FILTER_ROUTE     = $04    ; bit v: voice v goes through the filter
+AUDIO_FILTER_LOW_PASS  = %001
+AUDIO_FILTER_BAND_PASS = %010
+AUDIO_FILTER_HIGH_PASS = %100
 
 ; Header byte $01 (reach it via IIDX_AUDIO_HEADER, offset 1): master volume
 ; 0..15, SID $D418-style. 0 mutes all output, 15 is full. Defaults to 15.
 AUDIO_MASTER_VOLUME_OFFSET = $01
 ```
 
-Each voice index points at a 16-byte record (offsets 12..15 reserved, write zero):
+Each voice index points at a 16-byte record (offsets 13..15 reserved, write zero):
 
 | Offset | Register |
 | ---: | --- |
@@ -71,6 +84,7 @@ Each voice index points at a 16-byte record (offsets 12..15 reserved, write zero
 | 7 | `CONTROL` |
 | 8 | `VOLUME` (linear 0..255, 255 = unity) |
 | 9..11 | live background-sequencer status (read-only from a program's point of view — see [audio-sequencer.md](audio-sequencer.md)) |
+| 12 | `MOD_SOURCE` (the voice driving `SYNC` and `RING`; the previous voice after reset) |
 
 ## Enabling Audio
 
@@ -210,12 +224,61 @@ Common presets:
 
 ## Waveforms
 
-`PULSE_WIDTH` only affects the pulse waveform. `128` is close to square. Small
-values make a narrow positive pulse, and large values make a wide positive
-pulse.
+`WAVEFORM` is a set of bits: `$08` sine, and the SID's `$10` triangle, `$20`
+saw, `$40` pulse and `$80` noise, where the SID's control register has them.
+They combine: `$50` sounds pulse AND triangle, as the SID's combined
+waveforms do (approximately). `$00` is silent, and so is any value with bit 0,
+1 or 2 set.
 
-Noise is pitched. Higher frequency values update the pseudo-random source more
-often and sound brighter.
+`PULSE_WIDTH` only affects the pulse waveform. The pulse is high from
+`PULSE_WIDTH` on, so its duty is `(256 - PULSE_WIDTH) / 256`; `128` is square.
+
+Noise is pitched: it takes 16 new values each cycle, so higher frequencies
+sound brighter. A hi-hat or snare wants a high frequency, a rumble a low one.
+
+## Sync and Ring Modulation
+
+Each voice's `MOD_SOURCE` (offset 12) names another voice, the previous one
+after reset. With `CONTROL`'s `SYNC` bit the voice's phase restarts whenever
+that voice's passes half way: the pitch follows the source while the voice's
+own frequency sets a hard, sweepable timbre. With `RING` a triangle inverts
+while the source is in the upper half of its cycle, for bell and metallic
+tones. Both work like the SID's; to play SID registers on voices 0-2, set
+voice 0's `MOD_SOURCE` to 2, voice 1's to 0 and voice 2's to 1.
+
+```asm
+        lda #IIDX_AUDIO_CH1
+        sta IDXA_SELECT
+        ; ... write FREQ_L .. VOLUME as usual, with WAVEFORM = AUDIO_WAVE_SAW
+        ; and CONTROL = AUDIO_GATE | AUDIO_SYNC; then offsets 9-11, and:
+        lda #0                        ; MOD_SOURCE: voice 0
+        sta IDXA_PORT
+```
+
+## The Filter
+
+One SID-style filter serves the voices `ROUTE` sends to it: write the filter
+block through `IIDX_AUDIO_FILTER`.
+
+```asm
+        lda #IIDX_AUDIO_FILTER
+        sta IDXA_SELECT
+        lda #<1200                    ; CUTOFF: 1200 Hz
+        sta IDXA_PORT
+        lda #>1200
+        sta IDXA_PORT
+        lda #160                      ; RESONANCE
+        sta IDXA_PORT
+        lda #AUDIO_FILTER_LOW_PASS    ; MODE
+        sta IDXA_PORT
+        lda #%0001                    ; ROUTE: voice 0
+        sta IDXA_PORT
+```
+
+The index wraps within the 16-byte block, so re-select it (or write all 16
+bytes) before the next update. A filter sweep is a stream of `CUTOFF` writes;
+the filter recomputes its coefficients on the tick each one lands. A routed
+voice is silent while `MODE` is 0.
 
 ## Panning
 

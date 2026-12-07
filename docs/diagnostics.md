@@ -92,7 +92,8 @@ System:
   flash:    503 KB of 4096 KB (12%)  firmware
   RAM:      346 KB of 512 KB (67%)  static, 256 KB of it MIA RAM
   heap:     1204 bytes in use, 164 KB free
-  stacks:   core 0 1312 of 2048 bytes, core 1 96 of 2048 bytes (deepest since boot)
+  stacks:   core 0 1312 of 2048 bytes, core 1 96 of 2048 bytes,
+            SD wait 812 of 4096 bytes (deepest since boot)
 Core 0 main loop (share of the last 1000 ms, slowest since clear):
   mia        6.1%    12 us
   sd         0.4%   980 us
@@ -112,10 +113,13 @@ Core 1 bus loop:
   224 KB of it is the Wi-Fi chip's own firmware.
 - **RAM** is the RP2350's main SRAM taken by static data. The 256 KB MIA RAM
   array is part of it. The rest is the heap, which only the C library uses.
-- **stacks** are the deepest each core's 2 KB stack has gone since boot. At
-  boot both stacks are filled with a pattern; the command finds the deepest
-  word that changed. `FULL` means the stack reached its end and may have
-  overwritten what lies below it.
+- **stacks** are the deepest each core's 2 KB stack has gone since boot, and
+  the SD wait stack: the 4 KB stack core 0 switches to when a slow card
+  write keeps it waiting, to go on serving Wi-Fi and video meanwhile. At boot
+  the stacks are filled with a pattern; the command finds the deepest word
+  that changed. `FULL` means the stack reached its end: a core stack may have
+  overwritten what lies below it, and the SD wait stack stops core 0 with a
+  fault when it overflows.
 - **wifi** shows only when MIA is joined to a network as a station.
 - **reset** names the RP2350's reset flags: `power-on`, `RUN pin`,
   `watchdog` (also how `quit` reboots to BOOTSEL), `software`, `brown-out`
