@@ -290,6 +290,9 @@ default so a poll doesn't need to step through the rest of the record first:
 | `$EE` | Voice 2 offsets `$12039-$1203B` |
 | `$EF` | Voice 3 offsets `$12049-$1204B` |
 
+Selecting an index doesn't move it, so a poll reads all three bytes: the
+index wraps within them and is back at `$09` for the next poll.
+
 ## Signaling completion
 
 Bit 14 of `irq_status` (previously unused — see `irq/irq.h`) is
