@@ -350,11 +350,11 @@ on the next audio tick, normally within about 42 microseconds at 24 kHz. This
 includes the header `AUDIO_VOLUME` byte, each voice's `VOLUME` and
 `MOD_SOURCE` bytes and the filter block.
 
-Bulk DMA copies inside MIA RAM update the bytes but do not generate live audio
-queue entries. If a program bulk-copies a prepared audio register block while
-audio is stopped, issue `AUDIO_ENABLE` afterward to resynchronize from RAM. If a
-program bulk-copies while audio is active, issue `AUDIO_STOP` then
-`AUDIO_ENABLE` to resynchronize without clearing the block.
+Bulk DMA copies and file loads that land in the audio block while audio is
+active are replayed the same way: when the copy or load ends, MIA records the
+changed range and the control tick applies those bytes from RAM, in order, up
+to 16 a tick. While audio is stopped, `AUDIO_ENABLE` takes the whole block from
+RAM.
 
 ## Terminal Diagnostics
 

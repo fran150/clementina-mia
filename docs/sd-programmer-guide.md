@@ -330,7 +330,8 @@ waiting for `MIA_STAT_SD_BUSY` to clear before reading final results.
 
 Set:
 
-- `SD_DEST_ADDR` to the 24-bit MIA RAM destination.
+- `SD_DEST_ADDR` to the 24-bit MIA RAM destination. An address past MIA RAM
+  fails with `ERROR_FS_INVALID_REQUEST`.
 - `SD_REQUEST_LEN` to the maximum bytes to load, or zero to load until EOF or
   the end of MIA RAM.
 
@@ -657,7 +658,8 @@ file when finished.
 Set:
 
 - `SD_DEST_ADDR` to the 24-bit MIA RAM source address.
-- `SD_TRANSFER_LEN` to the 32-bit byte count to save.
+- `SD_TRANSFER_LEN` to the 32-bit byte count to save. A range that runs past
+  MIA RAM fails with `ERROR_FS_INVALID_REQUEST`.
 - `SD_OPEN_MODE` to `FS_OPEN_WRITE_CREATE`, `FS_OPEN_WRITE_APPEND`, or
   `FS_OPEN_READ_WRITE`.
 

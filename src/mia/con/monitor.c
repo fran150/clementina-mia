@@ -5,6 +5,7 @@
 
 #include "monitor.h"
 #include "mem/mem.h"
+#include "audio/audio.h"
 #include "video/video_dirty.h"
 
 // ---- 65C02 disassembler --------------------------------------------------
@@ -217,6 +218,7 @@ void monitor_poke(uint32_t addr, const uint8_t *bytes, uint32_t count) {
         mem[addr + i] = bytes[i];
     }
     mia_video_mark_dirty_range(addr, count);
+    mia_audio_ram_changed(addr, count);
 }
 
 // ---- Interactive command dispatch ----------------------------------------

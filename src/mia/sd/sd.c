@@ -12,6 +12,7 @@
 #include "etc/status.h"
 #include "irq/irq.h"
 #include "mem/indexes.h"
+#include "audio/audio.h"
 #include "mem/mem.h"
 #include "sys/sysmon.h"
 #include "video/video_dirty.h"
@@ -864,8 +865,10 @@ static uint16_t sd_control_request_len(void) {
     return sd_read_u16(MIA_SD_CONTROL_OFFSET + MIA_SD_CONTROL_REQUEST_LEN_L);
 }
 
+// The whole 24-bit address: the jobs reject one past MIA RAM rather than
+// wrapping it onto the video registers at $00000.
 static uint32_t sd_control_dest_addr(void) {
-    return sd_read_u24(MIA_SD_CONTROL_OFFSET + MIA_SD_CONTROL_DEST_ADDR_L) & MIA_RAM_MASK;
+    return sd_read_u24(MIA_SD_CONTROL_OFFSET + MIA_SD_CONTROL_DEST_ADDR_L);
 }
 
 static uint32_t sd_control_file_pos(void) {
@@ -1090,6 +1093,12 @@ static void sd_finish_job(bool ok, uint8_t error, FRESULT fr) {
 }
 
 static bool sd_start_load_job(uint32_t dest, uint32_t max_len, uint8_t *out_error, FRESULT *out_result) {
+    if (dest >= MIA_RAM_SIZE) {
+        *out_result = FR_INVALID_PARAMETER;
+        *out_error = ERROR_FS_INVALID_REQUEST;
+        return false;
+    }
+
     char path[MIA_FS_PATH_SIZE + 3u];
     sd_prepare_fatfs_path(path);
 
@@ -1242,6 +1251,7 @@ static void sd_job_step_load(void) {
         mem[offset] = sd_job_buffer[i];
     }
     mia_video_mark_dirty_range(sd_job.addr, br);
+    mia_audio_ram_changed(sd_job.addr, br);
 
     sd_job.addr += br;
     sd_job.total += br;
@@ -1269,6 +1279,7 @@ static void sd_job_step_load_part(void) {
     uint32_t at = sd_job.addr + sd_job.row_done;
     memcpy(&mem[at], sd_job_buffer, br);
     mia_video_mark_dirty_range(at, br);
+    mia_audio_ram_changed(at, br);
     sd_job.row_done += br;
     sd_job.total += br;
     sd_job_update_progress();

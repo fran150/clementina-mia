@@ -5,6 +5,7 @@
 #include "irq/irq.h"
 #include "hardware/dma.h"
 #include "hardware/irq.h"
+#include "audio/audio.h"
 #include "video/video_dirty.h"
 
 int mia_dma_chan;
@@ -58,6 +59,7 @@ static void mia_dma_start(const mia_dma_job_t *job) {
 void on_mia_dma_complete() {
     dma_irqn_acknowledge_channel(0, mia_dma_chan);
     mia_video_mark_dirty_range(mia_dma_running.dst_offset, mia_dma_running.len);
+    mia_audio_ram_changed(mia_dma_running.dst_offset, mia_dma_running.len);
 
     if (--mia_dma_running.rows != 0) {
         mia_dma_running.src_offset += mia_dma_running.src_stride;

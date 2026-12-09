@@ -317,11 +317,10 @@ Frequency changes are optimized internally. MIA recalculates the oscillator
 phase increment when either frequency byte changes, then the IRQ only adds the
 cached increment each sample. This is transparent to programs.
 
-If a program uses MIA's DMA-copy command to bulk-copy audio registers, those
-bytes are written to RAM but are not queued as live audio writes. Stop and
-enable audio after a bulk copy to resynchronize without clearing the block.
-For strict sequencing, issue `AUDIO_STOP`, wait for `IRQ_COMMAND` or otherwise
-know the command has completed, then issue `AUDIO_ENABLE`.
+A bulk copy into the audio block, with `MIA_CMD_COPY_INDEXES` or
+`MIA_CMD_COPY_RECT`, or a file loaded over it, reaches the running sound too:
+when the copy ends, MIA replays the changed bytes in order, as if each had been
+written through a port, up to 16 a tick.
 
 ## Suggested Engine Shape
 

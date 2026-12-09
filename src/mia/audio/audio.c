@@ -32,6 +32,7 @@
 #define AUDIO_PWM_BITS 10u
 #define AUDIO_PWM_CENTER (1u << (AUDIO_PWM_BITS - 1u))
 #define AUDIO_QUEUE_SIZE 64u
+#define AUDIO_REPLAY_PER_TICK 16u
 #define AUDIO_ENV_MAX (256u << 16)
 
 // Below this many clk_sys cycles per output sample the engine would take most
@@ -195,6 +196,19 @@ static volatile bool audio_queue_overflow;
 static volatile uint8_t audio_queue_head;
 static volatile uint8_t audio_queue_tail;
 static volatile audio_queue_entry_t audio_queue[AUDIO_QUEUE_SIZE];
+
+// Bytes of the audio block changed without the bus write hook, by a block copy
+// or a file load into MIA RAM: block offsets audio_changed_lo..hi. Both run on
+// core 0, the copy's completion interrupt above the audio interrupt, so they
+// record the range with interrupts off. The control tick takes the range and
+// replays it, AUDIO_REPLAY_PER_TICK bytes at a time, as if the 6502 had
+// written each byte.
+static volatile bool audio_changed;
+static volatile uint8_t audio_changed_lo;
+static volatile uint8_t audio_changed_hi;
+static bool audio_replaying;
+static uint8_t audio_replay_next;
+static uint8_t audio_replay_last;
 
 static const uint32_t audio_level_table[16] = {
     0u << 16,
@@ -514,6 +528,28 @@ static __force_inline void audio_drain_queue(uint8_t max_work) {
         audio_queue_entry_t entry = audio_queue[tail];
         audio_queue_tail = (tail + 1u) & (AUDIO_QUEUE_SIZE - 1u);
         audio_apply_register(entry.loc, entry.value);
+    }
+}
+
+// Replays the block bytes mia_audio_ram_changed recorded, reading each from RAM
+// as it goes, so a later bus write to the same byte is not undone.
+static __force_inline void audio_replay_changed(uint8_t max_work) {
+    if (!audio_replaying && audio_changed) {
+        uint32_t save = save_and_disable_interrupts();
+        audio_replay_next = audio_changed_lo;
+        audio_replay_last = audio_changed_hi;
+        audio_changed = false;
+        restore_interrupts(save);
+        audio_replaying = true;
+    }
+    while (audio_replaying && max_work--) {
+        uint8_t loc = audio_replay_next;
+        audio_apply_register(loc, mem[MIA_AUDIO_STATE_OFFSET + loc]);
+        if (loc == audio_replay_last) {
+            audio_replaying = false;
+        } else {
+            audio_replay_next = loc + 1u;
+        }
     }
 }
 
@@ -1140,6 +1176,7 @@ static __force_inline void audio_write_levels(uint16_t level_l, uint16_t level_r
 static __force_inline void audio_control_tick(void) {
     audio_seq_clock++;
     audio_drain_queue(16);
+    audio_replay_changed(AUDIO_REPLAY_PER_TICK);
 
     for (uint8_t i = 0; i < MIA_AUDIO_VOICE_COUNT; i++) {
         audio_seq_step(i);
@@ -1326,6 +1363,8 @@ void mia_audio_enable(void) {
     audio_queue_head = 0;
     audio_queue_tail = 0;
     audio_queue_overflow = false;
+    audio_changed = false;
+    audio_replaying = false;
     audio_subsample = 0;
     audio_sync_from_memory();
 
@@ -1386,6 +1425,8 @@ void mia_audio_reset_runtime_state(void) {
     audio_queue_head = 0;
     audio_queue_tail = 0;
     audio_queue_overflow = false;
+    audio_changed = false;
+    audio_replaying = false;
 
     // Background sequencer: forget every voice's track. The track bytes stay
     // wherever the program put them - nothing in MIA RAM belongs to the
@@ -1416,6 +1457,34 @@ void __not_in_flash_func(mia_audio_core1_on_write)(uint32_t offset, uint8_t valu
     audio_queue[head].value = value;
     __dmb();
     audio_queue_head = next;
+}
+
+// Core 0, for MIA RAM that changed without the bus write hook: a block copy or
+// a file load. The part of offset..offset+len-1 inside the audio block is
+// replayed into the running sound by the next control ticks.
+void __not_in_flash_func(mia_audio_ram_changed)(uint32_t offset, uint32_t len) {
+    const uint32_t start = MIA_AUDIO_STATE_OFFSET;
+    const uint32_t end = MIA_AUDIO_STATE_OFFSET + MIA_AUDIO_STATE_SIZE;
+    if (!audio_active || len == 0u || offset >= end || (offset < start && len <= start - offset)) {
+        return;
+    }
+    uint8_t lo = (uint8_t)(offset > start ? offset - start : 0u);
+    uint8_t hi = (uint8_t)((offset + len < end ? offset + len : end) - start - 1u);
+
+    uint32_t save = save_and_disable_interrupts();
+    if (!audio_changed) {
+        audio_changed_lo = lo;
+        audio_changed_hi = hi;
+        audio_changed = true;
+    } else {
+        if (lo < audio_changed_lo) {
+            audio_changed_lo = lo;
+        }
+        if (hi > audio_changed_hi) {
+            audio_changed_hi = hi;
+        }
+    }
+    restore_interrupts(save);
 }
 
 bool mia_audio_is_active(void) {

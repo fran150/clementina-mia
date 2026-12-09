@@ -228,6 +228,7 @@ void mia_audio_stop(void);
 void mia_audio_reset(void);
 
 void mia_audio_core1_on_write(uint32_t offset, uint8_t value);
+void mia_audio_ram_changed(uint32_t offset, uint32_t len);
 
 bool mia_audio_is_active(void);
 void mia_audio_print_summary(void);

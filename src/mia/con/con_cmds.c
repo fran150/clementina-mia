@@ -742,7 +742,7 @@ static const con_cmd_t commands[] = {
     { "exec",    cmd_exec,    "exec [status|pause|resume]"               },
     { "dump",    con_diag_dump,  "dump regs|idx [id]|ram ADDR LEN [FILE]|all [FILE]" },
     { "trace",   con_diag_trace, "trace [clear]  — bus event trace (make diag builds)" },
-    { "monitor", cmd_monitor, "Enter 65C02 machine language monitor"     },
+    { "monitor", cmd_monitor, "Monitor MIA RAM: hex, ASCII, 65C02 code" },
     { "quit",    cmd_quit,    "Reboot to BOOTSEL"                        },
     { NULL, NULL, NULL }
 };
