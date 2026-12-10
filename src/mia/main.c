@@ -8,6 +8,7 @@
 #include "sys/led.h"
 #include "sys/reset.h"
 #include "sys/sysmon.h"
+#include "sys/version.h"
 #include "con/con.h"
 #include "input/input.h"
 #include "net/wifi.h"
@@ -42,8 +43,8 @@ int main(void) {
     mia_init();
     mia_sd_set_wait_service(serve_during_sd_wait);
 
-    printf("MIA ready, ROM " KERNEL_VERSION_FORMAT ". Type 'help' for commands.\n",
-           KERNEL_VERSION_ARGS);
+    printf("MIA %s ready, ROM " KERNEL_VERSION_FORMAT ". Type 'help' for commands.\n",
+           mia_version, KERNEL_VERSION_ARGS);
     sysmon_loop_start();
 
     while (true) {

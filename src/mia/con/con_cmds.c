@@ -20,6 +20,7 @@
 #include "sys/exec.h"
 #include "sys/speed.h"
 #include "sys/sysmon.h"
+#include "sys/version.h"
 #include "net/wifi.h"
 #include "video/video.h"
 
@@ -213,6 +214,7 @@ static void cmd_status_summary(void) {
 
     printf("MIA Status:\n");
     printf("  Mode:   %s\n", (st & MIA_STAT_MASTER_MODE) ? "Normal" : "Bootloader");
+    printf("  MIA:    %s\n", mia_version);
     printf("  ROM:    " KERNEL_VERSION_FORMAT "\n", KERNEL_VERSION_ARGS);
     printf("  Exec:   %s\n", mia_exec_is_paused() ? "Paused (PHI2 stopped low)" : "Running");
     printf("  PHI2:   %lu Hz", (unsigned long)mia_applied_phi2_hz);

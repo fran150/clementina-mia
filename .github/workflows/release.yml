@@ -19,7 +19,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Install the Arm toolchain
         run: |
           sudo apt-get update
@@ -32,13 +32,16 @@ jobs:
           git -C "$RUNNER_TEMP/pico-sdk" submodule update --init --depth 1
           echo "PICO_SDK_PATH=$RUNNER_TEMP/pico-sdk" >> "$GITHUB_ENV"
       - name: Build
+        env:
+          # The firmware reports its tag (start-up line, `status`); other builds are "dev".
+          MIA_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
         run: |
           make release
           make diag
           mkdir -p dist
           cp build/mia.uf2 dist/mia.uf2
           cp build-diag/mia.uf2 dist/mia-diag.uf2
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: firmware
           path: dist/*.uf2
@@ -51,11 +54,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: firmware
           path: dist
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           path: src
           sparse-checkout: kernel.bin

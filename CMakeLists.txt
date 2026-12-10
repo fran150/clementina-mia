@@ -93,6 +93,21 @@ add_custom_command(
     VERBATIM
 )
 
+# The firmware's version: the release tag in MIA_VERSION (the release workflow
+# sets it), else "dev", with the commit it is built from. The script runs on
+# every build, so the commit is always the current one.
+set(VERSION_DATA_FILE "${CMAKE_BINARY_DIR}/generated/version_data.c")
+add_custom_target(mia_version
+    COMMAND ${CMAKE_COMMAND}
+        -DMIA_VERSION=$ENV{MIA_VERSION}
+        -DSOURCE_DIR=${CMAKE_SOURCE_DIR}
+        -DVERSION_DATA_FILE=${VERSION_DATA_FILE}
+        -P ${CMAKE_SOURCE_DIR}/scripts/generate_version_data.cmake
+    BYPRODUCTS ${VERSION_DATA_FILE}
+    COMMENT "Recording the firmware version"
+    VERBATIM
+)
+
 # Add executable
 add_executable(mia
     src/mia/main.c
@@ -127,7 +142,9 @@ add_executable(mia
     ${KERNEL_DATA_FILE}   # Add generated kernel data
     ${CHARSET_DATA_FILE}  # Add generated charset data
     ${PALETTE_DATA_FILE}  # Add generated palette data
+    ${VERSION_DATA_FILE}  # Add generated firmware version
 )
+add_dependencies(mia mia_version)
 
 # Generate PIO headers
 pico_generate_pio_header(mia ${CMAKE_SOURCE_DIR}/src/mia/sys/sys.pio)

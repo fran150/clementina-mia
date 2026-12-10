@@ -382,8 +382,12 @@ Unassigned command ids report `ERROR_CMD_UNKNOWN`.
 
 MIA's USB port is a serial console (USB stdio; UART stdio is off). Open it with
 any terminal program; over USB the baud rate setting does not matter. MIA waits
-two seconds after power-on, prints its startup messages, then
-`MIA ready. Type 'help' for commands.` and the `> ` prompt. Commands are
+two seconds after power-on, prints its startup messages, then a line such as
+`MIA v0.1.0-alpha.4 (commit 5ea8a3c) ready, ROM 0.1.0. Type 'help' for commands.`
+and the `> ` prompt. The line names the firmware's release, or `dev` for a
+build of your own (with `with local changes` after the commit when the build
+had uncommitted changes), and the version of the ROM it carries; `status`
+shows both too. Commands are
 lowercase words with space-separated arguments. A line holds up to 79
 characters, and Backspace edits it.
 
@@ -633,6 +637,7 @@ or run `make clean`.
 | `MIA_INPUT_UDP_PORT` | environment | `6503` | The Wi-Fi input UDP port. |
 | `MIA_INPUT_DEFAULT_MODE` | environment | `wifi` | The input mode at boot, `wifi` or `console`. |
 | `MIA_DIAG` | CMake | `OFF` | `ON` adds the bus event trace; `make diag` sets it. |
+| `MIA_VERSION` | environment | `dev` | The version the firmware reports. The release workflow sets it to the release tag. |
 | `MIA_AUDIO_L_PIN`, `MIA_AUDIO_R_PIN`, `MIA_AUDIO_IRQ_PIN` | environment | `4`, `5`, `28` | The audio GPIOs; see [docs/audio.md](docs/audio.md). |
 | `MIA_SD_SPI_INSTANCE`, `MIA_SD_MISO_PIN`, `MIA_SD_CS_PIN`, `MIA_SD_SCK_PIN`, `MIA_SD_MOSI_PIN`, `MIA_SD_SPI_FAST_BAUD`, `MIA_SD_SERVICE_BUDGET_US`, `MIA_SD_WAIT_SERVICE_AFTER_US` | environment | `SPI0` on GPIO 0-3 | SD wiring and timing; see [docs/sd.md](docs/sd.md). |
 
