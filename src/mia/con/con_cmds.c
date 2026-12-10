@@ -13,6 +13,7 @@
 #include "mem/indexes.h"
 #include "mem/regs.h"
 #include "mem/mem.h"
+#include "rom/kernel_data.h"
 #include "input/input.h"
 #include "sd/sd.h"
 #include "con_diag.h"
@@ -212,6 +213,7 @@ static void cmd_status_summary(void) {
 
     printf("MIA Status:\n");
     printf("  Mode:   %s\n", (st & MIA_STAT_MASTER_MODE) ? "Normal" : "Bootloader");
+    printf("  ROM:    " KERNEL_VERSION_FORMAT "\n", KERNEL_VERSION_ARGS);
     printf("  Exec:   %s\n", mia_exec_is_paused() ? "Paused (PHI2 stopped low)" : "Running");
     printf("  PHI2:   %lu Hz", (unsigned long)mia_applied_phi2_hz);
     if (mia_speed_change_requested || (st & MIA_STAT_SPEED_CHANGING)) {

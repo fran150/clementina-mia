@@ -3,6 +3,7 @@
 
 #include <stdio.h>
 
+#include "rom/kernel_data.h"
 #include "sys/mia.h"
 #include "sys/led.h"
 #include "sys/reset.h"
@@ -41,7 +42,8 @@ int main(void) {
     mia_init();
     mia_sd_set_wait_service(serve_during_sd_wait);
 
-    printf("MIA ready. Type 'help' for commands.\n");
+    printf("MIA ready, ROM " KERNEL_VERSION_FORMAT ". Type 'help' for commands.\n",
+           KERNEL_VERSION_ARGS);
     sysmon_loop_start();
 
     while (true) {
